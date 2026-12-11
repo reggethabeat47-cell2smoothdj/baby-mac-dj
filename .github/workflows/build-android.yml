@@ -20,6 +20,15 @@ jobs:
           channel: stable
       - name: Add the Android project files
         run: flutter create . --platforms=android --project-name baby_mac_dj --org com.babymacstudios
+      - name: Set Android compileSdk to 36
+        run: |
+          for f in android/app/build.gradle.kts android/app/build.gradle; do
+            if [ -f "$f" ]; then
+              sed -i -E 's/compileSdk\s*=\s*(flutter\.compileSdkVersion|[0-9]+)/compileSdk = 36/' "$f"
+              sed -i -E 's/compileSdkVersion\s+[0-9]+/compileSdkVersion 36/' "$f"
+              grep -n "compileSdk" "$f"
+            fi
+          done
       - run: flutter pub get
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4

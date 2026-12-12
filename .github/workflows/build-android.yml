@@ -5,8 +5,9 @@ name: Build Android app
 on:
   push:
   workflow_dispatch:
-  permissions:
-    contents: write
+
+permissions:
+  contents: write
 
 jobs:
   android:

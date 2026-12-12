@@ -5,6 +5,8 @@ name: Build Android app
 on:
   push:
   workflow_dispatch:
+  permissions:
+    contents: write
 
 jobs:
   android:
@@ -35,3 +37,9 @@ jobs:
         with:
           name: baby-mac-dj-apk
           path: build/app/outputs/flutter-apk/app-release.apk
+      - name: Publish APK as a release download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk baby-mac-dj.apk
+          gh release create "build-${{ github.run_number }}" baby-mac-dj.apk --title "Baby Mac DJ build ${{ github.run_number }}" --notes "Download baby-mac-dj.apk to install the app." || gh release upload "build-${{ github.run_number }}" baby-mac-dj.apk --clobber

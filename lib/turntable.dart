@@ -43,7 +43,8 @@ class _TurntableState extends State<Turntable>
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, c) {
-      final size = math.min(c.maxWidth, c.maxHeight);
+      // 85% of the space, so the turntables sit a little smaller.
+      final size = math.min(c.maxWidth, c.maxHeight) * 0.85;
       return GestureDetector(
         onPanDown: (d) {
           _lastAngle = _angle(d.localPosition, size);

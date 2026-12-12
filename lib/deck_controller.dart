@@ -4,6 +4,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
+import 'scratch_sound.dart';
+
 /// One deck: a song, a player, a pitch setting, and the scratch logic.
 class DeckController extends ChangeNotifier {
   DeckController(this.label) {
@@ -14,10 +16,23 @@ class DeckController extends ChangeNotifier {
       }
       notifyListeners();
     });
+    _loadScratchSound();
   }
 
   final String label;
   final AudioPlayer player = AudioPlayer();
+
+  /// Second player that makes the scratch sound while your thumb moves the record.
+  final AudioPlayer scratchFx = AudioPlayer();
+
+  /// Plays the backwards copy of the song when you pull the record back.
+  final AudioPlayer reversePlayer = AudioPlayer();
+  bool _revReady = false;
+  int _loadId = 0;
+  static Future<String>? _scratchFile;
+  bool _fxReady = false;
+  double _volume = 1;
+  double _handSpeed = 0; // smoothed: + forward / - back, 1.0 = normal speed
 
   /// Seconds of music in one full turn of the record (33 1/3 RPM).
   static const double secondsPerTurn = 60 / (100 / 3);
@@ -54,6 +69,7 @@ class DeckController extends ChangeNotifier {
       await player.setSpeed(rate);
       title = file.name.replaceAll(RegExp(r'\.[^.]+$'), '');
       error = null;
+      _prepareReverse(file.path!);
     } catch (e) {
       error = "Couldn't load that song";
     }
@@ -90,7 +106,43 @@ class DeckController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setVolume(double value) => player.setVolume(value);
+  void setVolume(double value) {
+    _volume = value;
+    player.setVolume(value);
+    reversePlayer.setVolume(value);
+  }
+
+  /// Makes a backwards copy of the song so pulling back plays it in reverse.
+  Future<void> _prepareReverse(String path) async {
+    final id = ++_loadId;
+    _revReady = false;
+    try {
+      final secs = (player.duration?.inMilliseconds ?? 0) / 1000;
+      if (secs <= 0) return;
+      final revPath = await ScratchSound.writeReversed(path, secs, '$label$id');
+      if (id != _loadId) return;
+      await reversePlayer.setFilePath(revPath);
+      if (id != _loadId) return;
+      _revReady = true;
+    } catch (_) {
+      _revReady = false; // falls back to the wicka sound
+    }
+  }
+
+  Future<void> _loadScratchSound() async {
+    try {
+      final path = await (_scratchFile ??= ScratchSound.writeWav());
+      await scratchFx.setFilePath(path);
+      await scratchFx.setLoopMode(LoopMode.one);
+      await scratchFx.setVolume(0);
+      _fxReady = true;
+    } catch (_) {
+      _fxReady = false;
+    }
+  }
+
+  /// Fire off an audio call without waiting, and ignore hiccups.
+  static void _go(Future<void> f) => unawaited(f.catchError((_) {}));
 
   // ---------- Scratching ----------
 
@@ -100,7 +152,13 @@ class DeckController extends ChangeNotifier {
     touching = true;
     _wasPlaying = player.playing;
     _scratchPos = player.position;
+    _handSpeed = 0;
     player.pause();
+    if (_fxReady) {
+      // Start the scratch loop silently so it's ready the instant you move.
+      _go(scratchFx.setVolume(0));
+      _go(scratchFx.play());
+    }
     notifyListeners();
   }
 
@@ -114,21 +172,69 @@ class DeckController extends ChangeNotifier {
     ms = ms.clamp(0, max < 0 ? 0 : max).toInt();
     _scratchPos = Duration(milliseconds: ms);
 
-    // Play short bursts of sound at the record's spot, at the hand's speed.
-    final handSpeed = dt > 0 ? deltaTurns.abs() * secondsPerTurn / dt : 0.0;
+    // Hand speed: + forward / - back, 1.0 = normal playing speed.
+    final speed = dt > 0 ? deltaTurns * secondsPerTurn / dt : 0.0;
+    _handSpeed = _handSpeed * 0.5 + speed.clamp(-4.0, 4.0).toDouble() * 0.5;
+
     final now = DateTime.now();
-    if (now.difference(_lastSeek).inMilliseconds > 45) {
+    if (now.difference(_lastSeek).inMilliseconds > 30) {
       _lastSeek = now;
-      player.setSpeed(handSpeed.clamp(0.5, 3.0).toDouble());
-      player.seek(_scratchPos);
-      if (!player.playing) player.play();
+      _updateScratchSound();
+      _updateMusic();
     }
 
     // Hand held still = silence.
     _stillTimer?.cancel();
-    _stillTimer = Timer(const Duration(milliseconds: 90), () {
-      if (touching) player.pause();
+    _stillTimer = Timer(const Duration(milliseconds: 80), () {
+      if (!touching) return;
+      _handSpeed = 0;
+      _go(player.pause());
+      _go(reversePlayer.pause());
+      if (_fxReady) _go(scratchFx.setVolume(0));
     });
+  }
+
+  /// The "wicka-wicka": louder and higher the faster your thumb moves.
+  void _updateScratchSound() {
+    if (!_fxReady) return;
+    final s = _handSpeed.abs();
+    final level = (s / 1.2).clamp(0.0, 1.0).toDouble();
+    // With the real backwards song ready, the wicka is just a little texture.
+    final mix = _revReady ? 0.3 : 1.0;
+    _go(scratchFx.setVolume(_volume * level * mix));
+    _go(scratchFx.setSpeed(s.clamp(0.5, 3.0).toDouble()));
+    // Pulling back sounds a little lower, like a real record.
+    final tone = s.clamp(0.5, 2.0).toDouble() * (_handSpeed < 0 ? 0.8 : 1.0);
+    _go(scratchFx.setPitch(tone));
+  }
+
+  /// Pushing forward plays the song along at your hand's speed.
+  void _updateMusic() {
+    if (_handSpeed > 0.15) {
+      _go(reversePlayer.pause());
+      final s = _handSpeed.clamp(0.5, 3.0).toDouble();
+      _go(player.setSpeed(s));
+      _go(player.setPitch(s.clamp(0.5, 2.0).toDouble())); // bends like vinyl
+      final drift = (player.position - _scratchPos).inMilliseconds.abs();
+      if (!player.playing || drift > 200) _go(player.seek(_scratchPos));
+      if (!player.playing) _go(player.play());
+    } else if (_handSpeed < -0.15 && _revReady) {
+      // Pulling back: the real song plays backwards.
+      _go(player.pause());
+      final s = (-_handSpeed).clamp(0.5, 3.0).toDouble();
+      _go(reversePlayer.setSpeed(s));
+      _go(reversePlayer.setPitch(s.clamp(0.5, 2.0).toDouble()));
+      final revLen = reversePlayer.duration ?? Duration.zero;
+      var target = revLen - _scratchPos;
+      if (target < Duration.zero) target = Duration.zero;
+      final drift = (reversePlayer.position - target).inMilliseconds.abs();
+      if (!reversePlayer.playing || drift > 200) _go(reversePlayer.seek(target));
+      if (!reversePlayer.playing) _go(reversePlayer.play());
+    } else {
+      // Barely moving (or backwards copy not ready): the wicka does the talking.
+      _go(player.pause());
+      _go(reversePlayer.pause());
+    }
   }
 
   /// Let go: the record spins back up if it was playing.
@@ -136,9 +242,16 @@ class DeckController extends ChangeNotifier {
     if (!touching) return;
     touching = false;
     _stillTimer?.cancel();
+    _handSpeed = 0;
+    if (_fxReady) {
+      _go(scratchFx.setVolume(0));
+      _go(scratchFx.pause());
+    }
+    _go(reversePlayer.pause());
     player.pause();
     player.seek(_scratchPos);
     player.setSpeed(rate);
+    _go(player.setPitch(1.0));
     if (_wasPlaying) player.play();
     notifyListeners();
   }
@@ -148,6 +261,8 @@ class DeckController extends ChangeNotifier {
     _sub?.cancel();
     _stillTimer?.cancel();
     player.dispose();
+    scratchFx.dispose();
+    reversePlayer.dispose();
     super.dispose();
   }
 }

@@ -1,7 +1,7 @@
 name: baby_mac_dj
 description: Baby Mac DJ - a turntables app for mixing and scratching. By Baby Mac Studios.
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.2.0+2
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -11,6 +11,7 @@ dependencies:
     sdk: flutter
   just_audio: ^0.9.42
   file_picker: ^10.3.9
+  flutter_soloud: ^5.2.1
 
 flutter:
   uses-material-design: true

@@ -10,7 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   just_audio: ^0.9.42
-  file_picker: ^8.1.2
+  file_picker: ^10.3.9
 
 flutter:
   uses-material-design: true
